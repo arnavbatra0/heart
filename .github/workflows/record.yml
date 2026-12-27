@@ -1,7 +1,7 @@
 name: Record new essays
 on:
   schedule:
-    - cron: "23 */3 * * *" # every three hours
+    - cron: "11,41 * * * *" # twice an hour; GitHub skips some runs, and a check with nothing new takes seconds
   workflow_dispatch:
 permissions:
   contents: write # save new recordings
