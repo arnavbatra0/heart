@@ -17,6 +17,34 @@ HINDI = {
     "Vapis bulao uss batameez ko, Mai dikhati hun isse guidelines saari.": "वापस बुलाओ उस बदतमीज़ को, मैं दिखाती हूँ इसे गाइडलाइन्स सारी।",
 }
 
+# Indian names the voice gets wrong: how it says them by itself (the stress moves about), and how they should sound.
+SOUNDS = {
+    "Activa": (r"[ˈˌ]?ækt[ˈˌ]?[ɪᵻ]v[əɐɚ]", "ɐktˈiːvə"),  # ak-TEE-va
+    "Chetak": (r"tʃ[ˈˌ]?ɛ[ɾt][ˈˌ]?æk", "tʃˈeɪtək"),  # CHAY-tuk
+}
+
+
+def fingerprint(texts):
+    """Changes when the words, the voice or a pronunciation used in this essay changes."""
+    used = [f"{word}={right}" for word, (_, right) in SOUNDS.items() if word in " ".join(texts)]
+    return hashlib.sha256("\n".join([VOICE, *HINDI.values(), *used, *texts]).encode()).hexdigest()[:16]
+
+
+def say(kokoro, part):
+    """Read one piece of text, in Hindi or with corrected names where needed."""
+    if part in HINDI:
+        return kokoro.create(HINDI[part], voice=VOICE, speed=0.95, lang="hi")
+    names = [name for name in SOUNDS if name in part]
+    if not names:
+        return kokoro.create(part, voice=VOICE, speed=0.95, lang="en-us")
+    sounds = kokoro.tokenizer.phonemize(part, "en-us")
+    for name in names:
+        wrong, right = SOUNDS[name]
+        sounds, fixed = re.subn(wrong, right, sounds)
+        if fixed != part.count(name):
+            raise SystemExit(f"could not correct how {name} is said in: {part[:60]}")
+    return kokoro.create(sounds, voice=VOICE, speed=0.95, is_phonemes=True)
+
 
 def get(url):
     request = urllib.request.Request(url, headers={"User-Agent": "essay-recorder"})
@@ -50,7 +78,7 @@ def record(slug, texts):
             part = part.strip()
             if not re.search(r"\w", part):
                 continue
-            samples, rate = kokoro.create(HINDI.get(part, part), voice=VOICE, speed=0.95, lang="hi" if part in HINDI else "en-us")
+            samples, rate = say(kokoro, part)
             sound += [samples, np.zeros(int(rate * 0.15), "float32")]
         sound.append(np.zeros(int(rate * 0.45), "float32"))
     sound = np.concatenate(sound)
@@ -88,7 +116,7 @@ def main():
             continue
         seen.add(slug)
         texts = paragraphs(item)
-        mark = hashlib.sha256("\n".join([VOICE, *HINDI.values(), *texts]).encode()).hexdigest()[:16]
+        mark = fingerprint(texts)
         if index.get(slug, {}).get("text") == mark and (AUDIO / f"{slug}.mp3").exists():
             print("up to date:", slug)
         elif check:
