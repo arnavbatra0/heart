@@ -1,0 +1,74 @@
+name: Record new essays
+on:
+  schedule:
+    - cron: "23 */3 * * *" # every three hours
+  workflow_dispatch:
+permissions:
+  contents: write # save new recordings
+  pages: write # publish them
+  id-token: write # needed by Pages
+  actions: write # keep the timer from being switched off when the blog is quiet
+concurrency:
+  group: record
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: look
+        name: Is there anything to record?
+        run: |
+          python3 record.py --check | tee look.txt
+          if grep -q "^would record" look.txt; then echo "new=yes" >> "$GITHUB_OUTPUT"; fi
+          rm look.txt
+      - if: steps.look.outputs.new
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - if: steps.look.outputs.new
+        uses: actions/cache@v6
+        with:
+          path: models
+          key: kokoro-v1.0-int8
+      - if: steps.look.outputs.new
+        name: Get the voice
+        run: |
+          pip install -q -r requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          mkdir -p models
+          from=https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1
+          for file in kokoro-v1.0.int8.onnx voices-v1.0.bin; do
+            [ -s "models/$file" ] || curl -sSL --fail --retry 5 -o "models/$file" "$from/$file"
+          done
+          echo "ae315a79b623f244700e4afb9246c46a26066782e049ba174bf3ba433970ee9c  models/kokoro-v1.0.int8.onnx
+          bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d  models/voices-v1.0.bin" | sha256sum -c
+      - name: Record
+        run: python3 record.py
+      - id: save
+        name: Save
+        run: |
+          git add audio index.json
+          if ! git diff --cached --quiet; then
+            git -c user.name="essay recorder" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Update recordings"
+            git push -q
+            echo "changed=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.save.outputs.changed || github.event_name == 'workflow_dispatch'
+        name: Gather the files to publish
+        run: mkdir site && cp -r audio index.json site/
+      - if: steps.save.outputs.changed || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - if: steps.save.outputs.changed || github.event_name == 'workflow_dispatch'
+        id: pages
+        uses: actions/deploy-pages@v5
+      - name: Keep the timer on
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/record.yml/enable"
